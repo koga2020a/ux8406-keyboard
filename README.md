@@ -123,4 +123,4 @@ global NOTIFY_ON_AUTOFIX := true          ; 自動修正時にツールチップ
 
 ## 技術詳細
 
-HID プロトコル、デバイス検出の実装、再適用ロジック、ズレ検知の仕組みなどは [docs/TECHNICAL.md](docs/TECHNICAL.md) を参照してください。プロトコル特定に至るまでの試行錯誤や、ズレ検知を実装した経緯の生ログは [`経緯.txt`](経緯.txt) にあります。
+HID プロトコル、デバイス検出の実装、再適用ロジック、ズレ検知の仕組み、プロトコルを特定した経緯などは [docs/TECHNICAL.md](docs/TECHNICAL.md) を参照してください。
