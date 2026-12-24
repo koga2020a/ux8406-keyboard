@@ -171,6 +171,8 @@ InitializeAndSetFnLock(enabled)
 
 `AutoFixCount > 0` のとき、`UpdateTrayTip()` はツールチップに ` / 自動修正 N回 (最終 HH:mm:ss)` を付加します(例: `UX8406 Fn Lock: ON / 自動修正 2回 (最終 09:12:30)`)。
 
+トレイメニュー「リセット」(`ResetAll()`)は、これらを起動直後の値へ戻します(`FnLocked := true` / `TargetPath := ""` / `InitializedPath := ""` / `LinkDown := false` / `AutoFixCount := 0` / `LastAutoFixTime := ""`)。`DeviceReady` と `FirstApplyDone` は、その後の送信の結果で決まります(3.7 参照)。CapsLock(大文字ロック)の状態は変数に持たず、必要な時に `GetKeyState("CapsLock", "T")` で OS から読みます。
+
 ### 3.6 ズレ検知・自動修正 — `CheckFnLockDrift()`
 
 2.4 のとおり、読み戻し値は「最後に書かれたレポートのエコー」です。本スクリプト以外がレポートを書いたり、デバイスがリセットされたりすると値が変わるため、**周期的に読み戻して期待値と比べれば実機側とのズレを検知できます**。
@@ -217,14 +219,62 @@ CheckFnLockDrift()
 | `OpenTargetHandle()` | 既知パスを開く → 失敗なら再検出して開く(3.3 参照) |
 | `ShowAutoFixTooltip(enabled, rb)` | 自動修正時の通知。`FnLockStateFromReport()` の戻り値で「ズレ検知」と「リセット検知」を出し分ける |
 | `ManualResync(*)` | トレイメニュー「今すぐ再同期」。ハンドシェイク込みで現在状態を再送し、通常の `Fn Lock: ON` / `OFF` ツールチップを表示する |
+| `ResetAll(*)` | トレイメニュー「リセット」。状態変数を起動直後の値へ戻し、`TargetPath` を空にして再検出させてから Fn Lock ON を送る。「今すぐ再同期」と違い `FnLocked` や `AutoFixCount` も戻し、CapsLock も OFF にする(3.7 参照) |
 
-**`Critical` を付ける理由**: `CheckFnLockDrift()` / `ToggleFnLock()` / `ReapplyFnLock()` / `ManualResync()` は、いずれも `TargetPath` / `InitializedPath` / `FnLocked` を読み書きしながら 50 ms の `Sleep` を挟みます。AutoHotkey ではタイマーやホットキーが擬似スレッドとして割り込むため、`Critical` がないと「送信の途中で別のトグルが走り、ハンドシェイク状態や `FnLocked` が壊れる」おそれがあります。
+**`Critical` を付ける理由**: `CheckFnLockDrift()` / `ToggleFnLock()` / `ReapplyFnLock()` / `ManualResync()` / `ResetAll()` は、いずれも `TargetPath` / `InitializedPath` / `FnLocked` を読み書きしながら 50 ms の `Sleep` を挟みます。AutoHotkey ではタイマーやホットキーが擬似スレッドとして割り込むため、`Critical` がないと「送信の途中で別のトグルが走り、ハンドシェイク状態や `FnLocked` が壊れる」おそれがあります。なお `ToggleCapsLock()` は HID に触れないため `Critical` を付けていません。
 
 **`CheckFnLockDriftSoon()` を別関数にしている理由**: `SetTimer` はタイマーを **関数オブジェクト単位** で管理します。ワンショット(負の周期)を `CheckFnLockDrift` そのものに掛けると、起動時に登録した周期タイマーの設定が上書きされ、周期チェックが止まってしまいます。そこで中身が `CheckFnLockDrift()` の呼び出しだけの別関数 `CheckFnLockDriftSoon()` を用意し、周期タイマーと独立させています。
 
 **`SendSequence()` の送信後検証**: Fn Lock の Feature Report を送った後、**50 ms 待って読み戻し**、期待値と一致しなければ **1 回だけ再送して再検証** します。読み戻し自体が失敗した場合(`GetFeature` が false)は検証不能とみなし、**従来どおり送信成功として扱います**。読み戻しに対応しない環境でも動作が壊れないようにするためです。
 
 **実機テスト(2026-09-02)**: スクリプトを起動した状態で、別プロセスから COL05 に `5A D0 4E 00`(反対値)と初期化ハンドシェイク(Fn Lock 以外のレポート)をそれぞれ書き込んだところ、いずれも約 8 秒後(次の周期チェック)に読み戻し値が `5A D0 4E 01` へ戻ることを確認しました。また、接続中に 10 秒間隔で 4 分間(24 回)読み戻しを続けても値は変化せず、ASUS 常駐サービスが接続中に周期的にレポートを書き換えることはありませんでした(誤検知による通知の連発は起きにくいと判断しています)。
+
+### 3.7 トレイメニュー — `ResetAll()` / `ToggleCapsLock()` / `SyncCapsLockMenu()`
+
+AutoHotkey 標準のトレイメニュー(`A_TrayMenu`)の先頭に 4 項目を `Insert` で足しています。既定の項目(トレイアイコンのダブルクリック)は「Fn Lock切り替え」です。
+
+| 位置 | 項目 | 関数 | 動作 |
+| --- | --- | --- | --- |
+| 1 | Fn Lock切り替え | `ToggleFnLock()` | `Ctrl+Shift+Esc` と同じ。Fn Lock を反転して送信 |
+| 2 | 今すぐ再同期 | `ManualResync()` | 現在の `FnLocked` をハンドシェイク込みで再送。状態変数は変えない(3.6 参照) |
+| 3 | リセット | `ResetAll()` | 起動直後の既定状態へ戻す(下記) |
+| 4 | CapsLock切り替え | `ToggleCapsLock()` | 本来の CapsLock を反転(`Win+CapsLock` と同じ)。CapsLock が ON の間はチェックが付く |
+
+「CapsLock切り替え」の項目名は設定の節の `CAPS_MENU_NAME` 1 か所で定義し、`Insert` と `Check` / `Uncheck` の両方で使います。
+
+**`ResetAll()` の流れ**:
+
+```
+ResetAll()
+  ├─ Critical
+  ├─ FnLocked := true / TargetPath := "" / InitializedPath := ""
+  │    / LinkDown := false / AutoFixCount := 0 / LastAutoFixTime := ""
+  ├─ SetCapsLockState(false) → SyncCapsLockMenu(false)
+  ├─ InitializeAndSetFnLock(true)    ; TargetPath が空なので FindTargetPath() で再検出してから送る
+  ├─ DeviceReady := 結果 / UpdateTrayTip()
+  ├─ 成功 → FirstApplyDone := true
+  │         / 「リセット完了: Fn Lock ON / CapsLock OFF」(約 1.8 秒)
+  └─ 失敗 → FirstApplyDone := false / SetTimer(ReapplyFnLock, -3000)
+            / 「リセット: キーボード未接続 (接続後に Fn Lock ON を適用)」(約 1.8 秒)
+```
+
+失敗時(キーボード未接続など)は `FirstApplyDone := false` にして `ReapplyFnLock()` のリトライ(3.4)へ戻すため、起動時と同じく 3 秒間隔で接続を待ち、初回成功時に `Fn Lock: ON` のツールチップが出ます。
+
+「今すぐ再同期」との違い: どちらもハンドシェイクから送り直しますが、「今すぐ再同期」は現在の `FnLocked` をそのまま送るだけで状態変数を変えません。「リセット」は `FnLocked` を ON に、`AutoFixCount` / `LastAutoFixTime` / `LinkDown` を初期値に戻し、`TargetPath` を空にしてデバイスの再検出からやり直し、CapsLock も OFF にします。
+
+**CapsLock のチェックの同期**: CapsLock の状態はスクリプトの変数に持たず、OS のトグル状態(`GetKeyState("CapsLock", "T")`)を正とします。
+
+| 関数 | 役割 |
+| --- | --- |
+| `ToggleCapsLock(*)` | `!GetKeyState("CapsLock", "T")` を `SetCapsLockState()` で設定し、同じ値でメニューのチェックを合わせ、`CapsLock: ON` / `OFF` のツールチップを約 1 秒出す。`#CapsLock::ToggleCapsLock()` とトレイメニューの両方から呼ぶ |
+| `SyncCapsLockMenu(state := -1)` | `-1` なら `GetKeyState("CapsLock", "T")` を読み、それ以外は渡された値を使う。`static` の前回値と同じなら何もせず、違えば `A_TrayMenu.Check()` / `Uncheck()` |
+| `OnTrayIconMessage(wParam, lParam, msg, hwnd)` | `OnMessage(0x404, ...)`(`AHK_NOTIFYICON` = トレイアイコンへのマウス操作)で呼ばれ、`SyncCapsLockMenu()` を呼ぶだけ |
+| `ShowCapsTooltip(enabled)` | `CapsLock: ON` / `OFF` を約 1 秒表示する。消すのは `ShowFnTooltip()` と同じ `HideFnTooltip()` |
+
+- `Win+CapsLock` や他のソフトで CapsLock が変わってもチェックが合うよう、トレイアイコンへのマウス操作(メニューを開く右クリックを含む)のたびに `SyncCapsLockMenu()` で読み直します。前回値と同じなら何もしないため、マウスが上を通るだけの頻繁なメッセージでもメニューは書き換えません。
+- **`OnTrayIconMessage()` は値を return しません**。`OnMessage` のコールバックが値を返すとメッセージは処理済みとみなされ、AutoHotkey 既定のトレイ処理(右クリックのメニュー表示・ダブルクリックの既定項目)が動かなくなるためです。
+- `SetCapsLockState()` の直後(`ToggleCapsLock()` / `ResetAll()`)は、`GetKeyState` の読み直しに頼らず、設定した値を引数で渡してチェックを合わせます。
+- 起動時もメニュー項目を足した直後に 1 回 `SyncCapsLockMenu()` を呼び、起動時点の状態に合わせます。
 
 ## 4. タッチパッド ON/OFF の調査結果(スクリプト化は見送り)
 

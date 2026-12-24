@@ -13,6 +13,14 @@ Persistent
 ; キーリマップ:
 ;   CapsLock            -> Ctrl (CapsLock+C = Ctrl+C など組み合わせも可)
 ;   Win + CapsLock      -> 本来のCapsLock ON/OFF トグル
+;                          (トレイメニュー「CapsLock切り替え」と同じ処理)
+;
+; トレイメニュー:
+;   Fn Lock切り替え     -> Fn Lock ON/OFF toggle (トレイアイコンのダブルクリックでも可)
+;   今すぐ再同期        -> 現在のFn Lock状態をハンドシェイクから送り直す
+;   リセット            -> 起動直後の状態へ戻す (Fn Lock ON / CapsLock OFF /
+;                          自動修正の回数0 / 対象HIDを再検出)
+;   CapsLock切り替え    -> 本来のCapsLock ON/OFF トグル (ONの間はチェックが付く)
 ;
 ; 実機確認済み:
 ;   VID         = 0x0B05
@@ -62,6 +70,9 @@ global DRIFT_CHECK_INTERVAL_MS := 10000
 ; ズレを自動修正したときにツールチップで通知するか
 global NOTIFY_ON_AUTOFIX := true
 
+; トレイメニュー「CapsLock切り替え」の項目名 (追加とチェックの付け外しで共用)
+global CAPS_MENU_NAME := "CapsLock切り替え"
+
 ; ---------------------------------------------------------------------
 ; 状態
 ; ---------------------------------------------------------------------
@@ -83,8 +94,14 @@ global LastAutoFixTime := ""    ; 最後に自動修正した時刻 (HH:mm:ss)
 ; ---------------------------------------------------------------------
 A_TrayMenu.Insert("1&", "Fn Lock切り替え", ToggleFnLock)
 A_TrayMenu.Insert("2&", "今すぐ再同期", ManualResync)
+A_TrayMenu.Insert("3&", "リセット", ResetAll)
+A_TrayMenu.Insert("4&", CAPS_MENU_NAME, ToggleCapsLock)
 A_TrayMenu.Default := "Fn Lock切り替え"
 UpdateTrayTip()
+
+; CapsLockのチェックを現在の状態に合わせ、以後はトレイアイコンを操作するたびに合わせ直す
+SyncCapsLockMenu()
+OnMessage(0x404, OnTrayIconMessage)  ; AHK_NOTIFYICON
 
 ; ---------------------------------------------------------------------
 ; ホットキー登録
@@ -587,12 +604,122 @@ ManualResync(*)
 
 
 ; =====================================================================
+; リセット / CapsLock切り替え (トレイメニュー)
+; =====================================================================
+
+; トレイメニュー「リセット」
+;   起動直後の既定状態へ戻す (Fn Lock ON / CapsLock OFF / 自動修正の回数0)
+;   TargetPathを空にして対象HIDを再検出させ、ハンドシェイクから送り直す
+ResetAll(*)
+{
+    global FnLocked
+    global DeviceReady
+    global FirstApplyDone
+    global TargetPath
+    global InitializedPath
+    global LinkDown
+    global AutoFixCount
+    global LastAutoFixTime
+
+    ; ズレ検知タイマー等とのHID送受信の交錯を防ぐ
+    Critical
+
+    FnLocked := true
+    TargetPath := ""
+    InitializedPath := ""
+    LinkDown := false
+    AutoFixCount := 0
+    LastAutoFixTime := ""
+
+    ; 直後のGetKeyStateには頼らず、設定した値でチェックを合わせる
+    SetCapsLockState(false)
+    SyncCapsLockMenu(false)
+
+    ok := false
+
+    try {
+        ok := InitializeAndSetFnLock(true)
+    }
+    catch {
+        ok := false
+    }
+
+    DeviceReady := ok
+    UpdateTrayTip()
+
+    if (ok) {
+        FirstApplyDone := true
+        ToolTip("リセット完了: Fn Lock ON / CapsLock OFF")
+        SetTimer(HideFnTooltip, -1800)
+        return
+    }
+
+    ; キーボード未接続など。起動時と同じリトライに乗せ、接続後の初回成功時に通知する
+    FirstApplyDone := false
+    SetTimer(ReapplyFnLock, -3000)
+    ShowErrorTooltip("リセット: キーボード未接続 (接続後に Fn Lock ON を適用)")
+}
+
+
+; CapsLockトグル (Win+CapsLock / トレイメニュー共通)
+ToggleCapsLock(*)
+{
+    newState := !GetKeyState("CapsLock", "T")
+
+    SetCapsLockState(newState)
+    SyncCapsLockMenu(newState)
+    ShowCapsTooltip(newState)
+}
+
+
+; トレイメニュー「CapsLock切り替え」のチェックをCapsLockの状態に合わせる
+;   state = -1 なら現在のトグル状態を読む。それ以外は渡された値を使う
+;   前回と同じ値なら何もしない
+SyncCapsLockMenu(state := -1)
+{
+    global CAPS_MENU_NAME
+
+    static lastState := -1
+
+    if (state = -1)
+        state := GetKeyState("CapsLock", "T")
+
+    if (state = lastState)
+        return
+
+    lastState := state
+
+    if (state)
+        A_TrayMenu.Check(CAPS_MENU_NAME)
+    else
+        A_TrayMenu.Uncheck(CAPS_MENU_NAME)
+}
+
+
+; トレイアイコンへのマウス操作 (AHK_NOTIFYICON)
+;   Win+CapsLockや他のソフトでCapsLockが変わっても、メニューを開いた時に合っているようにする
+OnTrayIconMessage(wParam, lParam, msg, hwnd)
+{
+    SyncCapsLockMenu()
+
+    ; 値をreturnすると既定のトレイ処理 (メニュー表示 / ダブルクリック) が止まるため何も返さない
+}
+
+
+; =====================================================================
 ; Tooltip
 ; =====================================================================
 
 ShowFnTooltip(enabled)
 {
     ToolTip(enabled ? "Fn Lock: ON" : "Fn Lock: OFF")
+    SetTimer(HideFnTooltip, -1000)
+}
+
+
+ShowCapsTooltip(enabled)
+{
+    ToolTip(enabled ? "CapsLock: ON" : "CapsLock: OFF")
     SetTimer(HideFnTooltip, -1000)
 }
 
@@ -986,5 +1113,5 @@ OpenForFeature(path)
 ; =====================================================================
 CapsLock::Ctrl
 
-; Win+CapsLock で本来のCapsLockをトグル
-#CapsLock::SetCapsLockState(!GetKeyState("CapsLock", "T"))
+; Win+CapsLock で本来のCapsLockをトグル (トレイメニュー「CapsLock切り替え」と同じ関数)
+#CapsLock::ToggleCapsLock()
